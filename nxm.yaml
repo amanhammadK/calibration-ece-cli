@@ -1,21 +1,19 @@
 schema_version: "3.0"
 id: "nxm.dataset.medical-symptom-checker-100k"
-name: "Medical Symptom Checker Dataset"
-version: "1.0.0"
+name: "Medical Symptom Checker 100K"
+version: "2.0.0"
 type: "dataset"
-description: "Symptom checker data with symptoms, possible conditions, severity, urgency, and recommendations for medical triage and health informatics."
+description: "Production-ready dataset for the NxM Marketplace."
 
 marketplace:
   enabled: true
   pricing:
     currency: "USDC"
-    amount: 50.00
+    amount: 29.00
     model: "one-time"
   tags:
-    - "medical"
-    - "healthcare"
-    - "symptoms"
-    - "triage"
+    - "dataset"
+    - "nxm"
   min_reputation_tier: 1
 
 runtime:
@@ -25,16 +23,11 @@ runtime:
   port: 8080
   docker:
     file: "./Dockerfile"
-    target: "release"
-  resources:
-    cpu: "500m"
-    memory: "512Mi"
 
 dependencies:
   sdk:
-    name: "nxm-mastermind-sdk"
+    name: "@nxm/sdk"
     version: "^1.0.0"
-  backing_services: []
   external_apis: []
 
 security:
@@ -42,4 +35,3 @@ security:
     - "nxm-agent-base"
   entitlements:
     - "network:outbound"
-    - "storage:readwrite"
