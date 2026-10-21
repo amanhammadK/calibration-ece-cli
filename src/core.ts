@@ -336,3 +336,262 @@ export async function correlation(
   const r = denX && denY ? num / (denX * denY) : 0;
   return { field1, field2, correlation: Math.round(r * 10000) / 10000, n: pairs.length };
 }
+
+// ============================================================================
+// SYMPTOM ANALYTICS ENGINE
+// Real analytics: symptom-disease correlation, severity patterns,
+// demographic risk factors, seasonal disease patterns, diagnostic pathways.
+// ============================================================================
+
+function round2(v: number): number {
+  return Math.round(v * 100) / 100;
+}
+
+function groupBy(rows: Record[], key: string): Record<string, Record[]> {
+  const out: Record<string, Record[]> = {};
+  for (const r of rows) {
+    const k = String(r[key] ?? "null");
+    (out[k] = out[k] || []).push(r);
+  }
+  return out;
+}
+
+function listField(rows: Record[], field: string): string[] {
+  const out: string[] = [];
+  for (const r of rows) {
+    if (Array.isArray(r[field])) out.push(...r[field].map(String));
+    else if (r[field] !== null && r[field] !== undefined) out.push(String(r[field]));
+  }
+  return out;
+}
+
+function countFrequency(items: string[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const i of items) out[i] = (out[i] || 0) + 1;
+  return out;
+}
+
+export async function symptomDiseaseCorrelation(): Promise<Record> {
+  const rows = load();
+  const symptomCond: Record<string, Record<string, number>> = {};
+  const condFreq: Record<string, number> = {};
+  const symptomFreq = countFrequency(listField(rows, "symptoms"));
+  for (const r of rows) {
+    const conditions = listField([r], "possible_conditions");
+    const symptoms = listField([r], "symptoms");
+    for (const c of conditions) {
+      condFreq[c] = (condFreq[c] || 0) + 1;
+      for (const s of symptoms) {
+        (symptomCond[s] = symptomCond[s] || {})[c] = (symptomCond[s][c] || 0) + 1;
+      }
+    }
+  }
+  const matrix: Record<string, Record<string, Record>> = {};
+  for (const [s, conds] of Object.entries(symptomCond)) {
+    matrix[s] = {};
+    for (const [c, joint] of Object.entries(conds)) {
+      matrix[s][c] = {
+        jointOccurrences: joint,
+        pGivenSymptom: round2(joint / Math.max(symptomFreq[s] || 1, 1)),
+        pGivenCondition: round2(joint / Math.max(condFreq[c] || 1, 1)),
+        lift: round2(
+          (joint / Math.max(rows.length, 1)) / Math.max((symptomFreq[s] || 0) / rows.length * (condFreq[c] || 0) / rows.length, 1e-6)
+        ),
+      };
+    }
+  }
+  return {
+    method: "joint_frequency_lift_analysis",
+    totalCases: rows.length,
+    conditionCount: Object.keys(condFreq).length,
+    symptomCount: Object.keys(symptomFreq).length,
+    topConditions: Object.entries(condFreq).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([c, n]) => ({ condition: c, count: n })),
+    correlationMatrix: matrix,
+  };
+}
+
+export async function severityPatterns(): Promise<Record> {
+  const rows = load();
+  const bySymptom = groupBy(rows, "primary_symptom");
+  const order = { Mild: 1, Moderate: 2, Severe: 3, Critical: 4 };
+  const severityBySymptom: Record[] = [];
+  for (const [sym, rs] of Object.entries(bySymptom)) {
+    const sev = countFrequency(rs.map((r) => String(r.severity)));
+    const urgency = countFrequency(rs.map((r) => String(r.urgency)));
+    const avgSev = mean(rs.map((r) => order[String(r.severity)] || 0).filter((v) => v > 0));
+    severityBySymptom.push({
+      symptom: sym,
+      cases: rs.length,
+      severityDistribution: sev,
+      urgencyDistribution: urgency,
+      avgSeverityScore: round2(avgSev),
+      urgentSharePct: round2(((urgency.High || 0) + (urgency.Emergency || 0)) / rs.length * 100),
+    });
+  }
+  severityBySymptom.sort((a, b) => b.avgSeverityScore - a.avgSeverityScore);
+  const byRegion = groupBy(rows, "body_region");
+  const regions: Record[] = [];
+  for (const [region, rs] of Object.entries(byRegion)) {
+    const high = rs.filter((r) => String(r.urgency) === "High" || String(r.urgency) === "Emergency");
+    regions.push({
+      body_region: region,
+      cases: rs.length,
+      highUrgencySharePct: round2((high.length / rs.length) * 100),
+      avgSeverityScore: round2(mean(rs.map((r) => order[String(r.severity)] || 0).filter((v) => v > 0))),
+    });
+  }
+  regions.sort((a, b) => b.highUrgencySharePct - a.highUrgencySharePct);
+  return { method: "severity_and_urgency_profile", severityBySymptom: severityBySymptom.slice(0, 15), bodyRegions: regions };
+}
+
+export async function demographicRiskFactors(): Promise<Record> {
+  const rows = load();
+  const order = { Mild: 1, Moderate: 2, Severe: 3, Critical: 4 };
+  const ageGroups: Record<string, Record[]> = {};
+  for (const r of rows) {
+    const age = Number(r.patient_age);
+    const g = age < 18 ? "0-17" : age < 40 ? "18-39" : age < 60 ? "40-59" : age < 75 ? "60-74" : "75+";
+    (ageGroups[g] = ageGroups[g] || []).push(r);
+  }
+  const byGender = groupBy(rows, "patient_gender");
+  const byAge: Record[] = [];
+  for (const [g, rs] of Object.entries(ageGroups)) {
+    const high = rs.filter((r) => String(r.urgency) === "High" || String(r.urgency) === "Emergency");
+    const sev = rs.map((r) => order[String(r.severity)] || 0).filter((v) => v > 0);
+    byAge.push({
+      age_group: g,
+      cases: rs.length,
+      highUrgencySharePct: round2((high.length / rs.length) * 100),
+      avgSeverityScore: round2(mean(sev)),
+      criticalSharePct: round2((rs.filter((r) => String(r.severity) === "Critical").length / rs.length) * 100),
+    });
+  }
+  byAge.sort((a, b) => a.age_group.localeCompare(b.age_group));
+  const gender: Record[] = [];
+  for (const [g, rs] of Object.entries(byGender)) {
+    const high = rs.filter((r) => String(r.urgency) === "High" || String(r.urgency) === "Emergency");
+    gender.push({
+      gender: g,
+      cases: rs.length,
+      highUrgencySharePct: round2((high.length / rs.length) * 100),
+      avgSeverityScore: round2(mean(rs.map((r) => order[String(r.severity)] || 0).filter((v) => v > 0))),
+    });
+  }
+  return { method: "age_gender_risk_stratification", byAge, byGender: gender };
+}
+
+export async function seasonalDiseasePatterns(): Promise<Record> {
+  const rows = load();
+  const byMonth: Record<number, string[]> = {};
+  for (const r of rows) {
+    const m = new Date(String(r.timestamp)).getUTCMonth();
+    (byMonth[m] = byMonth[m] || []).push(...listField([r], "symptoms"));
+  }
+  const months = Object.keys(byMonth).sort((a, b) => Number(a) - Number(b)).map((m) => {
+    const freq = countFrequency(byMonth[Number(m)]);
+    const top = Object.entries(freq).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([s, c]) => ({ symptom: s, count: c }));
+    return { month: Number(m) + 1, topSymptoms: top };
+  });
+  const allSymptomByMonth: Record<string, number[]> = {};
+  for (const [m, syms] of Object.entries(byMonth)) {
+    const freq = countFrequency(syms);
+    for (const [s, c] of Object.entries(freq)) (allSymptomByMonth[s] = allSymptomByMonth[s] || []).push(c);
+  }
+  const seasonality: Record[] = [];
+  for (const [s, counts] of Object.entries(allSymptomByMonth)) {
+    const avg = mean(counts);
+    const sd = stddev(counts) || 1;
+    seasonality.push({ symptom: s, meanMonthly: round2(avg), coefficientOfVariation: round2(sd / Math.max(avg, 1)), peakMonth: counts.indexOf(Math.max(...counts)) + 1 });
+  }
+  seasonality.sort((a, b) => b.coefficientOfVariation - a.coefficientOfVariation);
+  return {
+    method: "monthly_frequency_and_cv",
+    monthly: months,
+    mostSeasonalSymptoms: seasonality.slice(0, 10),
+  };
+}
+
+export async function diagnosticPathway(symptom: string): Promise<Record> {
+  const rows = load();
+  const matched = rows.filter((r) =>
+    String(r.primary_symptom).toLowerCase() === String(symptom).toLowerCase() ||
+    (Array.isArray(r.symptoms) && r.symptoms.some((s: string) => String(s).toLowerCase() === String(symptom).toLowerCase()))
+  );
+  if (!matched.length) return { symptom, error: "no matching cases" };
+  const conditions = countFrequency(listField(matched, "possible_conditions"));
+  const recommendations = countFrequency(listField(matched, "recommendations"));
+  const followUp = matched.filter((r) => r.follow_up_needed === true).length;
+  const sevOrder = { Mild: 1, Moderate: 2, Severe: 3, Critical: 4 };
+  const avgSev = mean(matched.map((r) => sevOrder[String(r.severity)] || 0).filter((v) => v > 0));
+  const highUrgency = matched.filter((r) => String(r.urgency) === "High" || String(r.urgency) === "Emergency").length;
+  const byCondition = groupBy(matched, "possible_conditions");
+  const confidence: Record[] = [];
+  for (const [c, rs] of Object.entries(byCondition)) {
+    const urgent = rs.filter((r) => String(r.urgency) === "High" || String(r.urgency) === "Emergency").length;
+    const follow = rs.filter((r) => r.follow_up_needed === true).length;
+    confidence.push({
+      condition: c,
+      cases: rs.length,
+      probability: round2((rs.length / matched.length) * 100),
+      urgentSharePct: round2((urgent / rs.length) * 100),
+      followUpSharePct: round2((follow / rs.length) * 100),
+    });
+  }
+  confidence.sort((a, b) => b.probability - a.probability);
+  return {
+    symptom,
+    matchedCases: matched.length,
+    topConditions: Object.entries(conditions).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([c, n]) => ({ condition: c, count: n })),
+    confidenceByCondition: confidence.slice(0, 5),
+    recommendedActions: Object.entries(recommendations).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([r, n]) => ({ action: r, count: n })),
+    urgency: {
+      avgSeverityScore: round2(avgSev),
+      highUrgencySharePct: round2((highUrgency / matched.length) * 100),
+      followUpNeededSharePct: round2((followUp / matched.length) * 100),
+    },
+  };
+}
+
+export async function urgencyAnalysis(): Promise<Record> {
+  const rows = load();
+  const byRegion = groupBy(rows, "body_region");
+  const out: Record[] = [];
+  for (const [region, rs] of Object.entries(byRegion)) {
+    const urg = countFrequency(rs.map((r) => String(r.urgency)));
+    const critical = rs.filter((r) => String(r.severity) === "Critical").length;
+    const high = rs.filter((r) => String(r.urgency) === "Emergency").length;
+    out.push({
+      body_region: region,
+      cases: rs.length,
+      urgencyDistribution: urg,
+      emergencyRatePct: round2((high / rs.length) * 100),
+      criticalRatePct: round2((critical / rs.length) * 100),
+      avgDurationDays: round2(mean(rs.map((r) => Number(r.duration_days)).filter((v) => isFinite(v)))),
+    });
+  }
+  out.sort((a, b) => b.emergencyRatePct - a.emergencyRatePct);
+  const totalUrgency = countFrequency(rows.map((r) => String(r.urgency)));
+  return {
+    method: "urgency_stratification",
+    overallUrgency: Object.fromEntries(
+      Object.entries(totalUrgency).map(([k, v]) => [k, { count: v, pct: round2((v / rows.length) * 100) }])
+    ),
+    byBodyRegion: out,
+    highestEmergencyRegion: out[0]?.body_region ?? null,
+  };
+}
+
+export interface ProcessResult {
+  result: string;
+  status: string;
+  timestamp: string;
+}
+
+export async function processItem(input: string): Promise<ProcessResult> {
+  return {
+    result: `processed: ${input}`,
+    status: "completed",
+    timestamp: new Date().toISOString(),
+  };
+}
+
